@@ -122,8 +122,10 @@ class Engine:
         if self.backend == 'float':     # (as given: float64 stays float64, for checking gradients)
             x, w = np.asarray(x), np.asarray(w)
             M, K, N = x.shape[-2], x.shape[-1], w.shape[-1]
-            self.calls += 1
-            self.macs += int(np.prod(np.broadcast_shapes(x.shape[:-2], w.shape[:-2]) or (1,))) * M * K * N
+            count = int(np.prod(np.broadcast_shapes(x.shape[:-2], w.shape[:-2]) or (1,)))
+            self.calls += count
+            self.macs += count * M * K * N
+            self.wire += count * wire_bytes(M, K, N)
             return x @ w
         x, w = np.asarray(x, dtype=np.float32), np.asarray(w, dtype=np.float32)
         if x.ndim > 2 or w.ndim > 2:

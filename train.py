@@ -56,7 +56,7 @@ def main(argv=None):
         if (g + 1) % args.every == 0 or g + 1 == args.generations:
             g_held = gain(held, drive(d, eng, held))
             print('generation %4d  crowd %+5.1f%%  dispatcher %+5.1f%% shorter than nearest-stop  (%.0fs)'
-                  % (g + 1, 100 * float(np.mean(seen)), 100 * g_held, time.time() - t0))
+                  % (g + 1, 100 * float(np.mean(seen)), 100 * g_held, time.time() - t0), flush=True)
             seen = []
             extra = {'generation': g + 1, 'best': max(best, g_held), 'backend': args.backend, 'kind': args.kind, 'stops': args.stops}
             d.save(last, extra)
