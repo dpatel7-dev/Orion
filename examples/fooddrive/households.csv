@@ -1,0 +1,31 @@
+name,people,pick_up,avoid,lat,lon,home_from,home_to
+Household 01,7,no,,40.1705,-74.6696,,
+Household 02,4,yes,,40.2515,-74.7583,,
+Household 03,6,no,,40.2213,-74.6729,12:00,14:00
+Household 04,1,yes,,40.1879,-74.7185,,
+Household 05,7,yes,,40.204,-74.7274,,
+Household 06,7,yes,peanuts; dairy,40.268,-74.6981,,
+Household 07,4,no,fish,40.2443,-74.6903,13:00,15:00
+Household 08,2,no,,40.1769,-74.7084,,
+Household 09,4,yes,peanuts; dairy,40.2506,-74.6788,,
+Household 10,2,no,dairy,40.2672,-74.7201,12:00,14:00
+Household 11,2,yes,fish,40.1913,-74.6501,,
+Household 12,6,yes,,40.2304,-74.7025,,
+Household 13,4,no,gluten,40.2007,-74.6446,10:00,12:00
+Household 14,3,yes,gluten,40.1762,-74.7106,,
+Household 15,1,no,dairy,40.243,-74.7464,,
+Household 16,4,no,,40.2223,-74.6501,13:00,15:00
+Household 17,1,yes,peanuts; dairy,40.1953,-74.7302,,
+Household 18,1,yes,,40.1739,-74.6892,,
+Household 19,1,no,fish,40.1721,-74.7227,,
+Household 20,4,no,gluten,40.2358,-74.6867,13:00,15:00
+Household 21,2,no,gluten,40.266,-74.6575,10:00,12:00
+Household 22,2,yes,,40.1813,-74.6848,,
+Household 23,5,yes,,40.2563,-74.6643,,
+Household 24,1,no,,40.2583,-74.7363,,
+Household 25,4,no,peanuts; dairy,40.1796,-74.6807,,
+Household 26,6,no,peanuts,40.2027,-74.6734,,
+Household 27,6,yes,gluten,40.1727,-74.6819,,
+Household 28,2,yes,,40.2645,-74.7145,,
+Household 29,2,yes,gluten,40.2357,-74.7479,,
+Household 30,2,yes,peanuts,40.2362,-74.6603,,

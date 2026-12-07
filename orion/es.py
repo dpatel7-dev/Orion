@@ -3,12 +3,12 @@
 Each generation: a crowd of dispatchers, each the current one nudged at random (in pairs, one each way),
 all drive the same batch of maps, and the current dispatcher moves towards the nudges that drove shortest.
 A dispatcher's score is how much shorter its routes are than the nearest-stop rule's, on average
-(0.05 means 5% shorter).
+(0.05 means 5% shorter), where every stop left out (no van could reach it in time) counts as a long detour.
 """
 import numpy as np
 
 from .policy import drive
-from .routes import maps, nearest
+from .routes import cost, maps, nearest
 
 
 def ranks(x):
@@ -24,8 +24,8 @@ def ranks(x):
 
 def gain(ms, routes, base=None):
     """How much shorter than the nearest-stop rule, on average: 0.05 is 5% shorter."""
-    base = base or [m.length(nearest(m)) for m in ms]
-    return float(np.mean([b / m.length(r) - 1 for m, r, b in zip(ms, routes, base)]))
+    base = base or [cost(m, nearest(m)) for m in ms]
+    return float(np.mean([b / cost(m, r) - 1 for m, r, b in zip(ms, routes, base)]))
 
 
 class ES:
@@ -37,9 +37,9 @@ class ES:
         self.v = np.zeros_like(self.theta)
         self.t = 0
 
-    def generation(self, eng, count=24, n=20, kind='both', seed=0):
-        ms = maps(count, n, kind, seed)
-        base = [m.length(nearest(m)) for m in ms]
+    def generation(self, eng, count=24, n=20, kind='all', seed=0, source=None):
+        ms = source(count, seed) if source else maps(count, n, kind, seed)
+        base = [cost(m, nearest(m)) for m in ms]
         eps = self.rng.standard_normal((self.pairs, self.theta.size))
         scores = []
         for e in eps:
