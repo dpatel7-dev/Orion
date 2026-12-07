@@ -76,7 +76,48 @@ Results after 300 generations (60 new maps of each kind): Orion alone is 9.6% (t
 - **Routes**: drivers = the rota's people on the delivery shift who have a car; vans = drivers; every car is
   loaded to at most the smallest car's boxes; the day is the pantry's open to close hours.
 
+## A crew's day of jobs (`orion/crew.py`, `plan.py jobs`)
+
+**The rules** (`check()`, run on every plan): a job goes only to someone with its skill (an empty skill means
+anyone); it starts at or after its window opens and ends by the time it closes; it starts only after every job
+it comes after has ended (whoever did it); nobody does a job twice; and each person is back where they started
+by the end of their day. Travel: great-circle distance × 1.3, at 30 km/h (`--kmh`). Jobs and people with no
+place have no travel. A job's worth is 2^(priority − 1).
+
+**The dispatcher:** the same network as for vans, 16 → 32 (ReLU) → [32 + the 16] → 1, 560 weights, scoring
+each job the free person could do next. Its 16 numbers: travel there (÷ the median travel between places),
+its rank among the choices, travel beyond the nearest, hours waiting before it can start, hours to spare
+before it must end (÷ 4), how long it takes (÷ 2), priority ((p − 1) ÷ 4), 1 ÷ how many people could do it,
+jobs still waiting on it (÷ 2), the share of their day left after it, hours they've worked against the
+average (÷ 4), how wide its window is (÷ 4), the share of jobs left, its worth per hour, travel back home
+from it, and 1. It starts as exactly the plain rule: the weights on the joined 16 are −1 (travel), −3
+(waiting), −0.5 (spare time), +1.5 (priority), +1.5 (few others could), +0.6 (others wait on it), and the
+hidden part's are 0.
+
+**Planning:** whoever is free soonest chooses (the first person, on a tie). Someone with nothing they can do
+waits if a job they could do is still waiting on others, and otherwise is done for the day. Every free
+person's choices, across all the days being planned, are one multiply on Hyperion.
+
+**Repairing:** jobs left out, the most important first, go into whichever person and position keeps every
+rule with the least total travel. Up to 2 rounds. Then single jobs are moved within a person's day while that
+cuts travel and keeps the rules.
+
+**Value** (what learning goes by): the share of all jobs' worth that's done, less 0.03 × hours of travel per
+person, less 0.02 × the spread (standard deviation) of hours worked.
+
+**Made-up days:** 2-6 people and 10-35 jobs. Skills a-d (each person has each with 40%, at least one); 35%
+of jobs need none. 85% of days have places (a town 8-30 km across, at 25-45 km/h). Days start at 7, 8, 8:30
+or 9 and last 4, 6, 8 or 9 hours. Jobs take 15 min to 2 h, scaled so the day holds 60-140% of the crew's
+hours. Half have windows (opening 7:00-15:00, the job's length plus 0.5-4 h wide). Priorities 1-5 (15%,
+25%, 30%, 20%, 10%). 20% come after one earlier job.
+
+**Learning:** evolution strategies, 12 pairs, σ 0.03, learning rate 0.004 (Adam), 24 made-up days a
+generation, checked every 10 generations on the same 64 held-out days, the best saved (`runs/orion/crew.npz`).
+Measured: on those 64 days the plain rule's value is 0.631. In 60-generation runs the trained dispatcher came
+out between 0.624 and 0.633, so training is within about 1% of the rule so far.
+
 ## Files a run makes (never committed)
 
 - `runs/orion/best.npz`, `last.npz` (+ `last.npz.es.npz`): `w1` (16×32), `w2` (48×1) float32, `__extra__` JSON
 - From `hyperion-model-training`: `orion.npz` (the same format), read by `--resume` from `runs/orion/last.npz`
+- `runs/orion/crew.npz` (the best crew dispatcher), `crew-last.npz` and its `.es.npz` (to carry on)

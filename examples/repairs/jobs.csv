@@ -1,0 +1,17 @@
+job,minutes,skill,from,to,priority,after,lat,lon
+Burst pipe at 9 Willow Ct,60,plumbing,,11:00,5,,40.2675,-74.5585
+No hot water at 22 Elm St,90,heating,,,4,,40.2220,-74.5628
+Leaky tap at 3 Oak Ln,30,plumbing,13:00,15:00,2,,40.2916,-74.6358
+Fit a shower at 41 Pine Rd,120,plumbing,,,3,,40.2390,-74.6950
+Sockets dead at 7 Birch Way,45,electrical,,,4,,40.2601,-74.6127
+Kitchen wiring at 15 Cedar Dr,120,electrical,8:00,13:00,3,,40.2755,-74.6631
+Kitchen cabinets at 15 Cedar Dr,150,carpentry,,,3,Kitchen wiring at 15 Cedar Dr,40.2755,-74.6631
+Paint the kitchen at 15 Cedar Dr,90,painting,,,2,Kitchen cabinets at 15 Cedar Dr,40.2755,-74.6631
+Hang a door at 60 Maple Ave,60,carpentry,,,2,,40.2210,-74.6050
+Ceiling fan at 8 Ash St,60,electrical,14:00,16:00,2,,40.3005,-74.6200
+Smoke alarms at the library,40,electrical,,12:00,4,,40.2490,-74.6400
+Fence repair at 30 Spruce St,90,carpentry,,,1,,40.2830,-74.5790
+Gas boiler service at 5 Holly Rd,60,gas,,,3,,40.2560,-74.6480
+Radiator bleed at 12 Laurel Pl,30,heating,,,1,,40.2350,-74.6010
+Estimate for a bathroom (phone call),20,,,,2,,,
+Order parts for Monday (phone),30,,,,3,,,

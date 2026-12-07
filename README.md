@@ -1,6 +1,7 @@
 # Orion
 
-Orion is Hyperion's model for **plans**: who goes where, in what order, with what. It plans:
+Orion is Hyperion's model for **plans**: who goes where, who does what, in what order, and when. Its main
+job is deliveries and logistics, but the same kind of thinking plans any day of work. It plans:
 
 - **Deliveries**: several vans, each customer with a delivery window ("between 2 and 4"), boxes that have to
   fit in the van, minutes at each door, and everyone back before the end of the day. From a CSV of real
@@ -9,6 +10,11 @@ Orion is Hyperion's model for **plans**: who goes where, in what order, with wha
 - **A food drive, or any non-profit handing things out**: fair shares of what was donated (no one gets
   what they can't have: allergies, diet, faith), a volunteer rota, and delivery routes for the households
   that can't come, driven by the volunteers on the delivery shift.
+- **Any crew's day of jobs**: people (or machines) with their own skills and hours, and jobs that each take a
+  while, need a skill, have a window ("between 1 and 3"), matter more or less, and sometimes have to wait for
+  other jobs ("paint the kitchen after the cabinets are in"). A repair firm's call-outs, a cleaning crew, home
+  visits, setting up an event, a workshop's jobs. When there's too much to do, it fits in what matters most
+  and tells you what's left out, and why.
 
 ## How Orion is different
 
@@ -54,6 +60,8 @@ You need Python 3.9 or newer, and numpy.
    python3 plan.py deliveries examples/deliveries/stops.csv --vans 3 --van-holds 40 --start 9 --end 17
    python3 plan.py pick examples/warehouse/order.csv --cart 20
    python3 plan.py fooddrive examples/fooddrive
+   python3 plan.py jobs examples/repairs/jobs.csv examples/repairs/people.csv
+   python3 plan.py jobs examples/event/jobs.csv examples/event/people.csv
    ```
    The food drive saves its plan in `examples/fooddrive/plan/`: `boxes.csv` (what goes in each household's
    boxes), `rota.csv` (who works when) and `routes.csv` (who drives where, and when).
@@ -100,6 +108,42 @@ every car is loaded to at most the smallest car's boxes, so no car is ever overl
 | `board` | the real Arty A7-100T, over USB |
 | `float` | no Hyperion: ordinary float maths, to compare against |
 
+## A crew's day of jobs
+
+`plan.py jobs` takes two CSVs (copy one of the examples and fill it in):
+
+| File | Columns |
+|---|---|
+| `jobs.csv` | job, minutes, skill (empty: anyone), from, to (its window; empty: any time), priority (1-5, 3 if empty), after (jobs that must be finished first, separated by `;`), lat, lon (where it is; empty for jobs with no travel, like a phone call) |
+| `people.csv` | name, skills (separated by `;`), start, end (their day), lat, lon (where they start and end; empty for no travel) |
+
+Whenever someone is free, Orion looks at every job they could do next. A job counts only if they have the
+skill, the jobs it waits on are done, they'd finish inside its window, and they'd still be back before their
+day ends. From those, Orion picks one. Afterwards, jobs that were left out are fitted in wherever they still
+can be (the most important first), and each person's jobs are reordered to cut travel. You get:
+
+```
+Ana (heating, plumbing), 8:00-16:00:
+    8:17- 9:17  Burst pipe at 9 Willow Ct              (plumbing; 17 min to get there; done by 11:00)
+    9:30-11:00  No hot water at 22 Elm St              (heating; 13 min to get there)
+...
+Left out (move them to another day, or get someone who can):
+   Gas boiler service at 5 Holly Rd         priority 3: nobody here can do gas
+
+Done: 15 of 16 jobs, 94% of their worth; 3.4 hours of travel.
+checked: only jobs people have the skill for, every job inside its window and after the jobs it waits on,
+everyone back before their day ends
+```
+
+A job's worth doubles with each step of priority (priority 5 is worth 16 of priority 1), so when there's too
+much to do, the important jobs go in first. `--out plan.csv` saves who does what, and when.
+
+**Training it** (`python3 train.py --kind crew`, a few minutes) teaches the dispatcher on made-up days. It
+starts out as exactly the plain rule (most important, most urgent, nearest, and fewest others able to do it,
+first), and `plan.py` always uses whichever of the two plans is better. To be honest about it: on made-up
+days so far, training changes the result by under 1% either way. The rule, the checks and the repairs do most
+of the work.
+
 ## The files
 
 - `orion/routes.py`: maps (deliveries, vans that fill up, visit them all, a warehouse; real places and shelves),
@@ -107,7 +151,9 @@ every car is loaded to at most the smallest car's boxes, so no car is ever overl
 - `orion/policy.py`: the dispatcher, and driving every map in a batch at once
 - `orion/es.py`: evolution strategies
 - `orion/fair.py`: fair shares and the volunteer rota, with their checks
+- `orion/crew.py`: a crew's day of jobs: the rules, the timeline, the dispatcher for crews, repairs, why a job
+  was left out
 - `plan.py`: real work from CSVs; `train.py`, `route.py`: training, and seeing how it does
-- `examples/`: a bakery's deliveries, a warehouse order, a food drive
+- `examples/`: a bakery's deliveries, a warehouse order, a food drive, a repair firm's day, setting up an event
 - `SPEC.md`: the exact sizes, numbers and costs
 - `hyperion_engine.py`: where the multiplies go (the same file is in Kepler, Hermes and Phaethon)
