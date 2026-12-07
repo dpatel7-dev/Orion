@@ -1,8 +1,11 @@
-"""Plan real work with Orion: a day's deliveries, picking a warehouse order, or running a food drive.
+"""Plan real work with Orion: a day's deliveries, picking a warehouse order, running a food drive, or any day
+of jobs for a crew (who does what, and when).
 
     python3 plan.py deliveries examples/deliveries/stops.csv --vans 3 --van-holds 40 --start 9 --end 17
     python3 plan.py pick examples/warehouse/order.csv --cart 20
     python3 plan.py fooddrive examples/fooddrive
+    python3 plan.py jobs examples/repairs/jobs.csv examples/repairs/people.csv
+    python3 plan.py jobs examples/event/jobs.csv examples/event/people.csv
 
 Orion's trained dispatcher plans (runs/orion/best.npz, once you've trained one; until then the nearest-stop
 rule does), on Hyperion if you say --backend board. Then the plan is repaired (each trip untangled, stops
@@ -14,6 +17,10 @@ The CSVs (see the examples folder for each):
   deliveries   name, lat, lon, boxes, from, to, minutes      (first row: where the vans start; from/to: "13:30")
   pick         item, aisle, metres, qty                      (metres along the aisle from the front)
   fooddrive    a folder: pantry.csv, supplies.csv, households.csv, volunteers.csv, shifts.csv
+  jobs         jobs.csv: job, minutes, skill, from, to, priority, after, lat, lon
+               people.csv: name, skills, start, end, lat, lon
+               (skill empty: anyone can; priority 1-5; after: jobs that must be finished first, separated by ;
+               lat/lon: where it is, or where they start from; leave them out for jobs with no travel)
 """
 import argparse
 import csv
@@ -58,7 +65,10 @@ def best_route(m, model, eng):
 
 def load_model(path):
     if path and os.path.exists(path):
-        return Dispatcher.load(path)[0]
+        d, extra = Dispatcher.load(path)
+        if extra.get('kind') == 'crew':
+            raise SystemExit('%s is a crew dispatcher (for plan.py jobs), not a delivery one' % path)
+        return d
     return None
 
 
@@ -245,6 +255,154 @@ def fooddrive(args, model, eng):
     print('\nsaved the plan: %s (boxes.csv, rota.csv%s)' % (os.path.join(args.folder, 'plan'), ', routes.csv' if route is not None else ''))
 
 
+# ── a crew's jobs ───────────────────────────────────────────────────────────────────────────────────
+
+def _place(r):
+    try:
+        return float(r['lat']), float(r['lon'])
+    except (KeyError, ValueError):
+        return None
+
+
+def read_jobs(jobs_csv, people_csv, kmh=30.0):
+    """The World for a jobs.csv and a people.csv (see the top of this file)."""
+    from orion.crew import World
+    jrows, prows = read(jobs_csv), read(people_csv)
+    if not jrows or not prows:
+        raise SystemExit('%s needs at least one row' % (jobs_csv if not jrows else people_csv))
+    names = [r.get('job') or r.get('name') or 'job %d' % (i + 1) for i, r in enumerate(jrows)]
+    index = {n.strip().lower(): i for i, n in enumerate(names)}
+    places, lat, lon = [], [], []
+
+    def where(r):
+        p = _place(r)
+        if p is None:
+            return -1
+        lat.append(p[0]), lon.append(p[1])
+        places.append(p)
+        return len(places) - 1
+    jobs = []
+    for r, name in zip(jrows, names):
+        mins = r.get('minutes') or ''
+        h = float(mins) / 60 if mins else float(r.get('hours') or 1)
+        after = []
+        for a in (r.get('after') or '').split(';'):
+            if a.strip():
+                if a.strip().lower() not in index:
+                    raise SystemExit('%s comes after "%s", but there\'s no job called that in %s' % (name, a.strip(), jobs_csv))
+                after.append(index[a.strip().lower()])
+        jobs.append({'name': name, 'hours': h, 'skill': (r.get('skill') or '').strip().lower(),
+                     'early': hours(r.get('from'), 0.0), 'late': hours(r.get('to'), 48.0),
+                     'priority': min(5, max(1, int(float(r.get('priority') or 3)))), 'after': after, 'place': where(r)})
+    crew = []
+    for r in prows:
+        crew.append({'name': r['name'], 'skills': words(r.get('skills')), 'start': hours(r.get('start'), 9.0),
+                     'end': hours(r.get('end'), 17.0), 'home': where(r)})
+    loop = _circle(jobs)
+    if loop:
+        raise SystemExit('these jobs wait on each other in a circle, so none can start: %s' % ' -> '.join(names[j] for j in loop))
+    travel = None
+    if places:
+        la, lo = np.radians(np.array(lat)), np.radians(np.array(lon))
+        d = 2 * 6371 * np.arcsin(np.sqrt(np.sin((la[:, None] - la) / 2) ** 2 + np.cos(la[:, None]) * np.cos(la) * np.sin((lo[:, None] - lo) / 2) ** 2))
+        travel = d * 1.3 / kmh
+    return World(jobs, crew, travel)
+
+
+def _circle(jobs):
+    state = {}
+
+    def visit(j, path):
+        state[j] = 1
+        for d in jobs[j]['after']:
+            if state.get(d) == 1:
+                return path[path.index(d):] + [d] if d in path else [j, d, j]
+            if not state.get(d):
+                got = visit(d, path + [d])
+                if got:
+                    return got
+        state[j] = 2
+        return None
+    for j in range(len(jobs)):
+        if not state.get(j):
+            got = visit(j, [j])
+            if got:
+                return got
+    return None
+
+
+def plan_jobs(world, model, eng):
+    """Orion's plan and the plain rule's, both repaired and checked: the better one, the rule's, and who planned."""
+    from orion.crew import Rule, plan, repair, value
+    plain = repair(world, plan([world], Rule(), eng)[0])
+    if not model:
+        return plain, plain, 'the plain rule (train Orion to do better: python3 train.py --kind crew)'
+    mine = repair(world, plan([world], model, eng)[0])
+    return (mine if value(world, mine) >= value(world, plain) else plain), plain, 'Orion'
+
+
+def jobs(args, model, eng):
+    from orion.crew import Crew, check, timeline, travelled, why_left, worth
+    if args.model == 'runs/orion/best.npz':
+        args.model = 'runs/orion/crew.npz'
+    model = Crew.load(args.model)[0] if args.model and os.path.exists(args.model) else None
+    world = read_jobs(args.csv, args.people, args.kmh)
+    seqs, plain, by = plan_jobs(world, model, eng)
+    bad = check(world, seqs)
+    if bad:
+        raise SystemExit('the plan failed its check (this is a bug; please report it): ' + bad)
+    when, _ = timeline(world, seqs)
+    done = [j for s in seqs for j in s]
+    wide = min(40, max(len(j['name']) for j in world.jobs))
+    print('%d people, %d jobs (worth %g points: priority 1 is 1 point, 5 is 16). Planned by %s.\n'
+          % (world.m, world.n, world.total, by))
+    for w, seq in enumerate(seqs):
+        c = world.crew[w]
+        print('%s (%s), %s-%s:' % (c['name'], ', '.join(sorted(c['skills'])) or 'no special skills', clock(c['start']), clock(c['end'])))
+        if not seq:
+            print('   nothing to do that fits')
+            continue
+        prev = world.home[w]
+        for j in seq:
+            _, s, e = when[j]
+            go = world.go(prev, world.place[j])
+            note = []
+            if world.skill[j]:
+                note.append(world.skill[j])
+            if go > 1 / 60:
+                note.append('%d min to get there' % round(go * 60))
+            if world.early[j] > 0 and world.late[j] < 48:
+                note.append('window %s-%s' % (clock(world.early[j]), clock(world.late[j])))
+            elif world.early[j] > 0:
+                note.append('not before %s' % clock(world.early[j]))
+            elif world.late[j] < 48:
+                note.append('done by %s' % clock(world.late[j]))
+            print('   %5s-%5s  %-*s %s' % (clock(s), clock(e), wide, world.jobs[j]['name'][:wide], '  (%s)' % '; '.join(note) if note else ''))
+            if world.place[j] >= 0:
+                prev = world.place[j]
+        print('   back %s' % clock(when[('back', w)]))
+    left = why_left(world, seqs)
+    if left:
+        print('\nLeft out (move them to another day, or get someone who can):')
+        for j, why in sorted(left.items(), key=lambda x: -world.pri[x[0]]):
+            print('   %-*s priority %d: %s' % (wide, world.jobs[j]['name'][:wide], world.pri[j], why))
+    got = float(worth(world.pri[done]).sum()) if done else 0.0
+    print('\nDone: %d of %d jobs, %.0f%% of their worth; %.1f hours of travel (the plain rule, also repaired: %d jobs, %.1f hours).'
+          % (len(done), world.n, 100 * got / world.total, travelled(world, seqs), sum(len(s) for s in plain), travelled(world, plain)))
+    print('checked: only jobs people have the skill for, every job inside its window and after the jobs it waits on, '
+          'everyone back before their day ends')
+    if args.out:
+        with open(args.out, 'w', newline='') as f:
+            w_ = csv.writer(f)
+            w_.writerow(['person', 'start', 'end', 'job', 'skill', 'priority'])
+            for w, seq in enumerate(seqs):
+                for j in seq:
+                    w_.writerow([world.crew[w]['name'], clock(when[j][1]), clock(when[j][2]), world.jobs[j]['name'], world.skill[j], world.pri[j]])
+            for j in left:
+                w_.writerow(['(left out)', '', '', world.jobs[j]['name'], world.skill[j], world.pri[j]])
+        print('saved %s' % args.out)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='job', required=True)
@@ -266,13 +424,17 @@ def main(argv=None):
     fd.add_argument('--deliver-shift', help='which shift drives the deliveries (default: the one called "...deliver...")')
     fd.add_argument('--kmh', type=float, default=30.0)
     fd.add_argument('--minutes', type=float, default=5.0, help='minutes at each door')
-    for q in (d, p, fd):
+    jb = hyperion_engine.add_args(sub.add_parser('jobs', help='a crew\'s day: who does which job, and when'))
+    jb.add_argument('csv', help='the jobs')
+    jb.add_argument('people', help='the people (or machines) who do them')
+    jb.add_argument('--kmh', type=float, default=30.0, help='average speed between places, km/h')
+    for q in (d, p, fd, jb):
         q.add_argument('--model', default='runs/orion/best.npz')
         q.add_argument('--out', help='save the routes as a CSV')
     args = ap.parse_args(argv)
     eng = hyperion_engine.from_args(args)
-    model = load_model(args.model)
-    {'deliveries': deliveries, 'pick': pick, 'fooddrive': fooddrive}[args.job](args, model, eng)
+    model = load_model(args.model) if args.job != 'jobs' else None
+    {'deliveries': deliveries, 'pick': pick, 'fooddrive': fooddrive, 'jobs': jobs}[args.job](args, model, eng)
     eng.close()
 
 

@@ -40,12 +40,12 @@ class ES:
     def generation(self, eng, count=24, n=20, kind='all', seed=0, source=None):
         ms = source(count, seed) if source else maps(count, n, kind, seed)
         base = [cost(m, nearest(m)) for m in ms]
+        return self.step(lambda tries: [gain(ms, drive(self.d, eng, ms, self.d.weights(w)), base) for w in tries])
+
+    def step(self, score_all):
+        """One generation, for any job: score_all(list of weight vectors) -> their scores (higher is better)."""
         eps = self.rng.standard_normal((self.pairs, self.theta.size))
-        scores = []
-        for e in eps:
-            for sign in (1, -1):
-                w = self.d.weights(self.theta + sign * self.sigma * e)
-                scores.append(gain(ms, drive(self.d, eng, ms, w), base))
+        scores = score_all([self.theta + sign * self.sigma * e for e in eps for sign in (1, -1)])
         r = ranks(scores).reshape(self.pairs, 2)
         grad = ((r[:, 0] - r[:, 1])[:, None] * eps).sum(0) / (self.pairs * self.sigma)
         self.t += 1

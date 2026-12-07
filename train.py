@@ -48,29 +48,76 @@ def your_places(args):
     return source
 
 
+def train_crew(args, eng):
+    """Crews: whoever is free picks their next job. Made-up days (a crew of 2-6, 10-35 jobs, skills, windows,
+    priorities, jobs that wait on others); the score is the share of the jobs' worth that gets done, less a
+    little for travel and uneven days, against the plain rule "most important, most urgent, nearest first"."""
+    from orion.crew import Crew, Rule, made_up, plan, value
+    last, best_path = os.path.join(args.out, 'crew-last.npz'), os.path.join(args.out, 'crew.npz')
+    c, start, best = Crew(seed=args.seed), 0, -1.0
+    es = ES(c, args.pairs, args.sigma, args.lr, seed=args.seed)
+    src = next((p for p in (last, best_path) if os.path.exists(p)), None) if args.resume else None
+    if src:                                         # (crew.npz may come from hyperion-model-training)
+        c, extra = Crew.load(src)
+        es = ES(c, args.pairs, args.sigma, args.lr, seed=args.seed + extra.get('generation', 0))
+        if os.path.exists(src + '.es.npz'):
+            es.load_state(np.load(src + '.es.npz'))
+        start, best = extra.get('generation', 0), extra.get('best', -1.0)
+        print('carrying on from %s (generation %d)' % (src, start))
+    held = [made_up(10 ** 6 + i) for i in range(64)]
+    rule = Rule()
+    v_rule = float(np.mean([value(w, s) for w, s in zip(held, plan(held, rule, eng))]))
+    print('Orion for crews: a dispatcher with %d weights, %d dispatchers a generation, %d made-up days each; on %s'
+          % (c.flat().size, 2 * args.pairs, args.maps, args.backend))
+    t0 = time.time()
+    for g in range(start, args.generations):
+        days = [made_up(args.seed * 100003 + g * 1000 + i) for i in range(args.maps)]
+        es.step(lambda tries: [float(np.mean([value(w, s) for w, s in zip(days, plan(days, c, eng, c.weights(th)))]))
+                               for th in tries])
+        if (g + 1) % args.every == 0 or g + 1 == args.generations:
+            mine = float(np.mean([value(w, s) for w, s in zip(held, plan(held, c, eng))]))
+            print('generation %4d  Orion %.3f, the plain rule %.3f (%+.1f%%)  (%.0fs)'
+                  % (g + 1, mine, v_rule, 100 * (mine / v_rule - 1), time.time() - t0), flush=True)
+            extra = {'generation': g + 1, 'best': max(best, mine), 'backend': args.backend, 'kind': 'crew', 'rule': v_rule}
+            c.save(last, extra)
+            np.savez(last + '.es.npz', **es.state())
+            if mine > best:
+                best = mine
+                c.save(best_path, extra)
+    print(eng.report())
+
+
 def main(argv=None):
     ap = hyperion_engine.add_args(argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter))
     ap.add_argument('--generations', type=int, default=300)
     ap.add_argument('--pairs', type=int, default=12, help='dispatchers in each generation, in pairs')
     ap.add_argument('--maps', type=int, default=24, help='maps each dispatcher drives, each generation')
     ap.add_argument('--stops', type=int, default=20)
-    ap.add_argument('--kind', choices=KINDS + ('both', 'all'), default='all')
+    ap.add_argument('--kind', choices=KINDS + ('both', 'all', 'crew'), default='all',
+                    help='crew: a crew and their jobs (plan.py tasks), saved as runs/orion/crew.npz')
     ap.add_argument('--places', help='a deliveries CSV (like plan.py deliveries takes): learn on your own places')
     ap.add_argument('--vans', type=int, default=2, help='with --places')
     ap.add_argument('--van-holds', type=int, default=None, help='with --places')
     ap.add_argument('--start', default='9', help='with --places: when the vans leave')
     ap.add_argument('--end', default='17', help='with --places: when they must be back')
     ap.add_argument('--kmh', type=float, default=30.0, help='with --places')
-    ap.add_argument('--sigma', type=float, default=0.05)
-    ap.add_argument('--lr', type=float, default=0.02)
+    ap.add_argument('--sigma', type=float, default=None, help='how far each try is nudged (0.05; crews 0.03)')
+    ap.add_argument('--lr', type=float, default=None, help='how far it moves each generation (0.02; crews 0.004)')
     ap.add_argument('--every', type=int, default=10, help='check and save every this many generations')
     ap.add_argument('--out', default='runs/orion')
     ap.add_argument('--resume', action='store_true', help='carry on from OUT/last.npz (or OUT/orion.npz from hyperion-model-training)')
     ap.add_argument('--seed', type=int, default=0)
     args = ap.parse_args(argv)
 
+    crews = args.kind == 'crew'
+    args.sigma = args.sigma if args.sigma is not None else 0.03 if crews else 0.05
+    args.lr = args.lr if args.lr is not None else 0.004 if crews else 0.02
     os.makedirs(args.out, exist_ok=True)
     eng = hyperion_engine.from_args(args, seed=args.seed)
+    if args.kind == 'crew':
+        train_crew(args, eng)
+        eng.close()
+        return
     last = os.path.join(args.out, 'last.npz')
     d, start, best = Dispatcher(seed=args.seed), 0, -1.0
     es = ES(d, args.pairs, args.sigma, args.lr, seed=args.seed)

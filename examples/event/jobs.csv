@@ -1,0 +1,13 @@
+job,minutes,skill,from,to,priority,after
+Unload the truck,40,lifting,7:00,,5,
+Set up the stage,45,lifting,,,4,Unload the truck
+Sound check,30,sound,,10:30,4,Set up the stage
+Set up tables,45,lifting,,,5,Unload the truck
+Lay tablecloths,20,,,,3,Set up tables
+Cook the food,120,cooking,8:00,11:00,5,
+Put out the food,20,,,11:00,5,Cook the food; Lay tablecloths
+Put up signs on the street,40,signs,,9:30,3,
+Make the welcome banner,30,signs,,,2,
+Hang the banner,15,lifting,,10:30,2,Make the welcome banner; Set up the stage
+Check the first-aid kit,10,,,,4,
+Sweep the hall,30,,,10:45,3,Set up tables
