@@ -302,34 +302,108 @@ def travelled(world, seqs):
     return sum(world.go(*leg) for w, s in enumerate(seqs) for leg in _legs(world, w, s))
 
 
+def _waiters(world, seqs):
+    """For each person, the people who wait (directly or not) on one of their jobs, themselves included."""
+    owner = {j: w for w, s in enumerate(seqs) for j in s}
+    waits_on = [set() for _ in range(world.m)]                      # waits_on[u]: people who wait on u's jobs
+    for v, s in enumerate(seqs):
+        for j in s:
+            for d in world.after[j]:
+                if d in owner and owner[d] != v:
+                    waits_on[owner[d]].add(v)
+    out = []
+    for w in range(world.m):
+        group, todo = {w}, [w]
+        while todo:
+            for v in waits_on[todo.pop()]:
+                if v not in group:
+                    group.add(v)
+                    todo.append(v)
+        out.append(group)
+    return out
+
+
+def _retime(world, seqs, group, when, eps=1e-6):
+    """timeline() for just these people, with everyone else's finishing times taken from `when` (right when nobody
+    outside the group waits on a job inside it). Returns (back times, problem)."""
+    mine, ptr, back = {}, {w: 0 for w in group}, {}
+    t = {w: world.start[w] for w in group}
+    at = {w: world.begin[w] for w in group}
+    inside = {j for w in group for j in seqs[w]}
+
+    def fin(d):
+        if d in mine:
+            return mine[d][2]
+        if d not in inside and d in when:
+            return when[d][2]
+        return None
+    moved = True
+    while moved:
+        moved = False
+        for w in sorted(group):
+            while ptr[w] < len(seqs[w]):
+                j = seqs[w][ptr[w]]
+                deps = [fin(d) for d in world.after[j]]
+                if any(x is None for x in deps):
+                    break
+                ready = max([world.early[j], t[w] + world.go(at[w], world.place[j])] + deps)
+                mine[j] = (w, ready, ready + world.hours[j])
+                t[w], at[w] = ready + world.hours[j], world.place[j] if world.place[j] >= 0 else at[w]
+                ptr[w] += 1
+                moved = True
+    for w in group:
+        if ptr[w] < len(seqs[w]):
+            return back, 'stuck'
+        back[w] = t[w] + world.go(at[w], world.home[w])
+        for j in seqs[w]:
+            if not world.can[w, j]:
+                return back, 'skill'
+            _, st, e = mine[j]
+            if st < world.early[j] - eps or e > world.late[j] + eps:
+                return back, 'window'
+        if back[w] > world.end[w] + eps:
+            return back, 'late home'
+    return back, None
+
+
+def _leg_sum(world, w, seq):
+    return sum(world.go(*leg) for leg in _legs(world, w, seq))
+
+
 def repair(world, seqs, rounds=2):
     """Each job left out (the most important first) goes in wherever the plan still keeps every rule, where it
-    adds least travel; then each person's jobs are moved to where they cut travel, if every rule still holds."""
+    adds least travel; then each person's jobs are moved to where they cut travel, if every rule still holds.
+    (Each try re-times only the person it changes and whoever waits on their jobs, so a company's day of hundreds
+    of jobs stays quick. The answer is the same as re-timing everyone.)"""
     seqs = [list(s) for s in seqs]
     for _ in range(rounds):
         done = {j for s in seqs for j in s}
         left = sorted(set(range(world.n)) - done, key=lambda j: (-world.pri[j], j))
         changed = False
+        when = groups = total = None
         for j in left:
             if any(d not in done for d in world.after[j]):
                 continue
+            if when is None:
+                when, groups, total = timeline(world, seqs)[0], _waiters(world, seqs), travelled(world, seqs)
             best = None
             for w in range(world.m):
                 if not world.can[w, j]:
                     continue
+                trial = list(seqs)
                 for k in range(len(seqs[w]) + 1):
-                    trial = [list(s) for s in seqs]
-                    trial[w].insert(k, j)
-                    when, bad = timeline(world, trial)
+                    trial[w] = seqs[w][:k] + [j] + seqs[w][k:]
+                    back, bad = _retime(world, trial, groups[w], when)
                     if bad:
                         continue
-                    key = (travelled(world, trial) + 0.01 * when[('back', w)], w, k)
+                    key = (total - _leg_sum(world, w, seqs[w]) + _leg_sum(world, w, trial[w]) + 0.01 * back[w], w, k)
                     if best is None or key < best[0]:
-                        best = (key, trial)
+                        best = (key, w, trial[w])
             if best:
-                seqs = best[1]
+                seqs[best[1]] = best[2]
                 done.add(j)
                 changed = True
+                when = None                                   # (the day changed: time it again for the next job)
         if not changed:
             break
     return tidy(world, seqs)
@@ -338,20 +412,26 @@ def repair(world, seqs, rounds=2):
 def tidy(world, seqs):
     """Move single jobs to a better place in the same person's day, while that cuts travel and keeps the rules."""
     seqs = [list(s) for s in seqs]
-    now = travelled(world, seqs)
+    groups = _waiters(world, seqs)                               # (moving a job within a day doesn't change who waits on whom)
     better = True
     while better:
         better = False
         for w in range(world.m):
+            when = timeline(world, seqs)[0]
+            now = _leg_sum(world, w, seqs[w])
             for a in range(len(seqs[w])):
                 for b in range(len(seqs[w])):
                     if a == b:
                         continue
-                    trial = [list(s) for s in seqs]
-                    trial[w].insert(b, trial[w].pop(a))
-                    t = travelled(world, trial)
-                    if t < now - 1e-9 and not check(world, trial):
-                        seqs, now, better = trial, t, True
+                    seq = list(seqs[w])
+                    seq.insert(b, seq.pop(a))
+                    t = _leg_sum(world, w, seq)
+                    if t >= now - 1e-9:
+                        continue
+                    trial = list(seqs)
+                    trial[w] = seq
+                    if not _retime(world, trial, groups[w], when)[1]:
+                        seqs[w], now, better = seq, t, True
     return seqs
 
 

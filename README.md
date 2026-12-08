@@ -160,7 +160,10 @@ running over (as many as you like). New jobs are never planned before `--at`; a 
 whatever that person had after it.
 
 The same planner serves one person's errands and a company's whole field team: a day of 250 jobs and 30 people
-plans in a few seconds on an ordinary computer (`tests/test_replan.py` checks it).
+plans in a few seconds on an ordinary computer, and 700 jobs and 100 people in under 15 (`tests/test_replan.py` and
+`tests/test_big_days.py` check it). Fitting in what was left out only re-times the people a change touches (the
+person and whoever waits on their jobs), so it gives exactly the plan that re-timing everyone gives, about 20 times
+faster on a day that big.
 
 ## The files
 
