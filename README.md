@@ -144,6 +144,24 @@ first), and `plan.py` always uses whichever of the two plans is better. To be ho
 days so far, training changes the result by under 1% either way. The rule, the checks and the repairs do most
 of the work.
 
+## When the day changes (new with Nyx)
+
+Something always comes up. Re-plan the rest of the day from the moment it changed: what's under way carries on
+with whoever has it, everyone else starts from where they are once they're free, and everything not started yet
+(and the new jobs) is planned again.
+
+```
+python3 plan.py jobs examples/repairs/jobs.csv examples/repairs/people.csv --at 11:30 \
+    --add examples/repairs/urgent.csv --late "No hot water at 22 Elm St=45"
+```
+
+`--add` is a CSV of the jobs that came in (the same columns as the jobs); `--late "JOB=MINUTES"` says a job is
+running over (as many as you like). New jobs are never planned before `--at`; a job running over pushes back
+whatever that person had after it.
+
+The same planner serves one person's errands and a company's whole field team: a day of 250 jobs and 30 people
+plans in a few seconds on an ordinary computer (`tests/test_replan.py` checks it).
+
 ## The files
 
 - `orion/routes.py`: maps (deliveries, vans that fill up, visit them all, a warehouse; real places and shelves),
