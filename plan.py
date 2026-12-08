@@ -6,6 +6,8 @@ of jobs for a crew (who does what, and when).
     python3 plan.py fooddrive examples/fooddrive
     python3 plan.py jobs examples/repairs/jobs.csv examples/repairs/people.csv
     python3 plan.py jobs examples/event/jobs.csv examples/event/people.csv
+    python3 plan.py jobs examples/repairs/jobs.csv examples/repairs/people.csv --at 11:30 --add examples/repairs/urgent.csv \
+        --late "Replace kitchen tap=45"          # the day changes at 11:30: re-plan the rest of it
 
 Orion's trained dispatcher plans (runs/orion/best.npz, once you've trained one; until then the nearest-stop
 rule does), on Hyperion if you say --backend board. Then the plan is repaired (each trip untangled, stops
@@ -341,12 +343,57 @@ def plan_jobs(world, model, eng):
     return (mine if value(world, mine) >= value(world, plain) else plain), plain, 'Orion'
 
 
+def changed_day(args, world, model, eng):
+    """The day as planned this morning, then changed at --at: jobs that came in (--add), jobs running over (--late).
+    Prints what's started already, and returns the rest of the day to plan again."""
+    import tempfile
+    from orion.crew import World, replan
+    new = []
+    if args.add:
+        rows = read(args.csv) + read(args.add)
+        cols = []
+        for r in rows:
+            cols += [c for c in r if c not in cols]
+        with tempfile.TemporaryDirectory() as t:
+            both = os.path.join(t, 'jobs.csv')
+            with open(both, 'w', newline='') as f:
+                w = csv.DictWriter(f, cols)
+                w.writeheader()
+                w.writerows(rows)
+            n0 = world.n
+            world = read_jobs(both, args.people, args.kmh)
+        new = list(range(n0, world.n))
+    names = {j['name'].strip().lower(): i for i, j in enumerate(world.jobs)}
+    late = {}
+    for item in args.late:
+        name, _, mins = item.rpartition('=')
+        if name.strip().lower() not in names or not mins.strip().replace('.', '', 1).isdigit():
+            raise SystemExit('--late "%s": use "JOB NAME=MINUTES", with a job from the CSV' % item)
+        late[names[name.strip().lower()]] = float(mins) / 60
+    # this morning's plan: the jobs that hadn't come in yet weren't known (nobody could take them)
+    morning = World([dict(j, skill='(not known yet)') if i in new else j for i, j in enumerate(world.jobs)], world.crew, world.travel)
+    first, _, _ = plan_jobs(morning, model, eng)
+    rest, idx, started = replan(world, first, args.at, late, new)
+    print('Re-planned at %s%s%s.' % (clock(args.at), '; %d new job%s' % (len(new), 's' if len(new) != 1 else '') if new else '',
+                                     '; %d running over' % len(late) if late else ''))
+    if started:
+        print('Under way or done by then (they carry on):')
+        for j, (w, a, b) in sorted(started.items(), key=lambda x: (x[1][0], x[1][1])):
+            print('   %-10s %5s-%5s  %s%s' % (world.crew[w]['name'], clock(a), clock(b), world.jobs[j]['name'], '  (running over)' if j in late else ''))
+    print('\nThe rest of the day:')
+    return rest
+
+
 def jobs(args, model, eng):
     from orion.crew import Crew, check, timeline, travelled, why_left, worth
     if args.model == 'runs/orion/best.npz':
         args.model = 'runs/orion/crew.npz'
     model = Crew.load(args.model)[0] if args.model and os.path.exists(args.model) else None
     world = read_jobs(args.csv, args.people, args.kmh)
+    if getattr(args, 'at', None) is not None:
+        world = changed_day(args, world, model, eng)
+    elif getattr(args, 'add', None) or getattr(args, 'late', None):
+        raise SystemExit('--add and --late go with --at: the time the day changed (like --at 11:30).')
     seqs, plain, by = plan_jobs(world, model, eng)
     bad = check(world, seqs)
     if bad:
@@ -362,7 +409,7 @@ def jobs(args, model, eng):
         if not seq:
             print('   nothing to do that fits')
             continue
-        prev = world.home[w]
+        prev = world.begin[w]
         for j in seq:
             _, s, e = when[j]
             go = world.go(prev, world.place[j])
@@ -428,6 +475,9 @@ def main(argv=None):
     jb.add_argument('csv', help='the jobs')
     jb.add_argument('people', help='the people (or machines) who do them')
     jb.add_argument('--kmh', type=float, default=30.0, help='average speed between places, km/h')
+    jb.add_argument('--at', type=lambda t: hours(t, 12), help='re-plan the rest of the day from this time (like 11:30)')
+    jb.add_argument('--add', help='jobs that came in during the day (a CSV like the jobs), with --at')
+    jb.add_argument('--late', action='append', default=[], metavar='"JOB=MINUTES"', help='a job running over, with --at')
     for q in (d, p, fd, jb):
         q.add_argument('--model', default='runs/orion/best.npz')
         q.add_argument('--out', help='save the routes as a CSV')

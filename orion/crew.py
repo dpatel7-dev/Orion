@@ -35,7 +35,8 @@ class World:
     def __init__(self, jobs, crew, travel=None):
         """jobs: dicts with name, hours, skill ('' = anyone), early, late (hours of the day), priority (1-5),
         after (indexes of jobs to finish first), place (index into travel, or -1 for no travel).
-        crew: dicts with name, skills (a set), start, end (hours), home (index into travel, or -1)."""
+        crew: dicts with name, skills (a set), start, end (hours), home (index into travel, or -1), and at (where they
+        are when the day starts, if it isn't home: a re-plan starts people where they are)."""
         self.jobs, self.crew = jobs, crew
         self.n, self.m = len(jobs), len(crew)
         self.hours = np.array([j['hours'] for j in jobs], float)
@@ -48,6 +49,7 @@ class World:
         self.start = np.array([c['start'] for c in crew], float)
         self.end = np.array([c['end'] for c in crew], float)
         self.home = np.array([c.get('home', -1) for c in crew], int)
+        self.begin = np.array([c.get('at', c.get('home', -1)) for c in crew], int)
         self.skills = [set(c.get('skills', ())) for c in crew]
         self.travel = np.zeros((1, 1)) if travel is None else np.asarray(travel, float)
         self.can = np.array([[s == '' or s in self.skills[w] for s in self.skill] for w in range(self.m)], bool)
@@ -102,7 +104,7 @@ def timeline(world, seqs, eps=1e-6):
     when[('back', person)] = when they're back; problem is None when every rule is kept, or what's wrong."""
     when, ptr = {}, [0] * world.m
     t = world.start.copy()
-    at = world.home.copy()
+    at = world.begin.copy()
     moved = True
     while moved:
         moved = False
@@ -160,7 +162,7 @@ def value(world, seqs, when=None):
 
 
 def _legs(world, w, seq):
-    places = [world.home[w]] + [world.place[j] for j in seq] + [world.home[w]]
+    places = [world.begin[w]] + [world.place[j] for j in seq] + [world.home[w]]
     places = [p for p in places if p >= 0]
     return list(zip(places[:-1], places[1:]))
 
@@ -252,7 +254,7 @@ def plan(worlds, who, eng, weights=None):
     could do (one multiply for every choice being made, across all the worlds). Returns each world's seqs."""
     st = []
     for wd in worlds:
-        st.append({'t': wd.start.copy(), 'at': wd.home.copy(), 'todo': set(range(wd.n)), 'fin': {},
+        st.append({'t': wd.start.copy(), 'at': wd.begin.copy(), 'todo': set(range(wd.n)), 'fin': {},
                    'seqs': [[] for _ in range(wd.m)], 'worked': np.zeros(wd.m), 'out': set(), 'wait': set()})
     live = list(range(len(worlds)))
     while live:
@@ -300,34 +302,108 @@ def travelled(world, seqs):
     return sum(world.go(*leg) for w, s in enumerate(seqs) for leg in _legs(world, w, s))
 
 
+def _waiters(world, seqs):
+    """For each person, the people who wait (directly or not) on one of their jobs, themselves included."""
+    owner = {j: w for w, s in enumerate(seqs) for j in s}
+    waits_on = [set() for _ in range(world.m)]                      # waits_on[u]: people who wait on u's jobs
+    for v, s in enumerate(seqs):
+        for j in s:
+            for d in world.after[j]:
+                if d in owner and owner[d] != v:
+                    waits_on[owner[d]].add(v)
+    out = []
+    for w in range(world.m):
+        group, todo = {w}, [w]
+        while todo:
+            for v in waits_on[todo.pop()]:
+                if v not in group:
+                    group.add(v)
+                    todo.append(v)
+        out.append(group)
+    return out
+
+
+def _retime(world, seqs, group, when, eps=1e-6):
+    """timeline() for just these people, with everyone else's finishing times taken from `when` (right when nobody
+    outside the group waits on a job inside it). Returns (back times, problem)."""
+    mine, ptr, back = {}, {w: 0 for w in group}, {}
+    t = {w: world.start[w] for w in group}
+    at = {w: world.begin[w] for w in group}
+    inside = {j for w in group for j in seqs[w]}
+
+    def fin(d):
+        if d in mine:
+            return mine[d][2]
+        if d not in inside and d in when:
+            return when[d][2]
+        return None
+    moved = True
+    while moved:
+        moved = False
+        for w in sorted(group):
+            while ptr[w] < len(seqs[w]):
+                j = seqs[w][ptr[w]]
+                deps = [fin(d) for d in world.after[j]]
+                if any(x is None for x in deps):
+                    break
+                ready = max([world.early[j], t[w] + world.go(at[w], world.place[j])] + deps)
+                mine[j] = (w, ready, ready + world.hours[j])
+                t[w], at[w] = ready + world.hours[j], world.place[j] if world.place[j] >= 0 else at[w]
+                ptr[w] += 1
+                moved = True
+    for w in group:
+        if ptr[w] < len(seqs[w]):
+            return back, 'stuck'
+        back[w] = t[w] + world.go(at[w], world.home[w])
+        for j in seqs[w]:
+            if not world.can[w, j]:
+                return back, 'skill'
+            _, st, e = mine[j]
+            if st < world.early[j] - eps or e > world.late[j] + eps:
+                return back, 'window'
+        if back[w] > world.end[w] + eps:
+            return back, 'late home'
+    return back, None
+
+
+def _leg_sum(world, w, seq):
+    return sum(world.go(*leg) for leg in _legs(world, w, seq))
+
+
 def repair(world, seqs, rounds=2):
     """Each job left out (the most important first) goes in wherever the plan still keeps every rule, where it
-    adds least travel; then each person's jobs are moved to where they cut travel, if every rule still holds."""
+    adds least travel; then each person's jobs are moved to where they cut travel, if every rule still holds.
+    (Each try re-times only the person it changes and whoever waits on their jobs, so a company's day of hundreds
+    of jobs stays quick. The answer is the same as re-timing everyone.)"""
     seqs = [list(s) for s in seqs]
     for _ in range(rounds):
         done = {j for s in seqs for j in s}
         left = sorted(set(range(world.n)) - done, key=lambda j: (-world.pri[j], j))
         changed = False
+        when = groups = total = None
         for j in left:
             if any(d not in done for d in world.after[j]):
                 continue
+            if when is None:
+                when, groups, total = timeline(world, seqs)[0], _waiters(world, seqs), travelled(world, seqs)
             best = None
             for w in range(world.m):
                 if not world.can[w, j]:
                     continue
+                trial = list(seqs)
                 for k in range(len(seqs[w]) + 1):
-                    trial = [list(s) for s in seqs]
-                    trial[w].insert(k, j)
-                    when, bad = timeline(world, trial)
+                    trial[w] = seqs[w][:k] + [j] + seqs[w][k:]
+                    back, bad = _retime(world, trial, groups[w], when)
                     if bad:
                         continue
-                    key = (travelled(world, trial) + 0.01 * when[('back', w)], w, k)
+                    key = (total - _leg_sum(world, w, seqs[w]) + _leg_sum(world, w, trial[w]) + 0.01 * back[w], w, k)
                     if best is None or key < best[0]:
-                        best = (key, trial)
+                        best = (key, w, trial[w])
             if best:
-                seqs = best[1]
+                seqs[best[1]] = best[2]
                 done.add(j)
                 changed = True
+                when = None                                   # (the day changed: time it again for the next job)
         if not changed:
             break
     return tidy(world, seqs)
@@ -336,20 +412,26 @@ def repair(world, seqs, rounds=2):
 def tidy(world, seqs):
     """Move single jobs to a better place in the same person's day, while that cuts travel and keeps the rules."""
     seqs = [list(s) for s in seqs]
-    now = travelled(world, seqs)
+    groups = _waiters(world, seqs)                               # (moving a job within a day doesn't change who waits on whom)
     better = True
     while better:
         better = False
         for w in range(world.m):
+            when = timeline(world, seqs)[0]
+            now = _leg_sum(world, w, seqs[w])
             for a in range(len(seqs[w])):
                 for b in range(len(seqs[w])):
                     if a == b:
                         continue
-                    trial = [list(s) for s in seqs]
-                    trial[w].insert(b, trial[w].pop(a))
-                    t = travelled(world, trial)
-                    if t < now - 1e-9 and not check(world, trial):
-                        seqs, now, better = trial, t, True
+                    seq = list(seqs[w])
+                    seq.insert(b, seq.pop(a))
+                    t = _leg_sum(world, w, seq)
+                    if t >= now - 1e-9:
+                        continue
+                    trial = list(seqs)
+                    trial[w] = seq
+                    if not _retime(world, trial, groups[w], when)[1]:
+                        seqs[w], now, better = seq, t, True
     return seqs
 
 
@@ -372,3 +454,44 @@ def why_left(world, seqs):
         else:
             out[j] = 'there isn\'t time for it (%d min) in anyone\'s day' % round(name['hours'] * 60)
     return out
+
+
+# ── the day changes: re-plan the rest of it ─────────────────────────────────────────────────────────────
+def replan(world, seqs, now, late=None, new=()):
+    """The rest of the day, from `now` (hours): what's started carries on with whoever has it (late: {job: extra
+    hours it's running over}); everyone else starts from where they are, when they're free; what's not started
+    yet, the jobs `new` (indexes in world that weren't known this morning) included, is planned again.
+    Returns (the rest of the day as a World, the old index of each of its jobs, what was started: {job: (person,
+    start, end)})."""
+    late = late or {}
+    new = set(new)
+    # the morning as it really went: a job running over pushes back whatever that person had after it
+    real = World([dict(job, hours=float(world.hours[i]) + late.get(i, 0.0)) for i, job in enumerate(world.jobs)], world.crew, world.travel)
+    when, _ = timeline(real, seqs)
+    started = {}
+    for w, seq in enumerate(seqs):
+        for j in seq:
+            if j in when and j not in new and when[j][1] < now - 1e-9:
+                started[j] = when[j]
+    crew = []
+    for w in range(world.m):
+        c = dict(world.crew[w])
+        mine = sorted((v[2], j) for j, v in started.items() if v[0] == w)
+        free = max([now, float(world.start[w])] + [e for e, _ in mine])
+        last = [j for _, j in mine if world.place[j] >= 0]
+        c['start'] = free
+        c['at'] = int(world.place[last[-1]]) if last else int(world.begin[w])
+        # someone a job kept past the end of their day: they still have to get back (no more jobs for them)
+        c['end'] = max(float(world.end[w]), free + world.go(c['at'], int(world.home[w])))
+        crew.append(c)
+    rest = [j for j in range(world.n) if j not in started]
+    index = {j: k for k, j in enumerate(rest)}
+    jobs = []
+    for j in rest:
+        d = dict(world.jobs[j])
+        d['after'] = [index[a] for a in world.after[j] if a in index]       # (one that's under way will be finished)
+        d['place'] = int(world.place[j])
+        if j in new:
+            d['early'] = max(float(world.early[j]), now)
+        jobs.append(d)
+    return World(jobs, crew, world.travel), rest, started
